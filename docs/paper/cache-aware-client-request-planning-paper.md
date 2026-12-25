@@ -4,7 +4,7 @@
 
 ## Abstract
 
-Most applications consume large language models through black-box, per-token-billed APIs. The developer does not own the model weights, cannot change server kernels, and is billed for every token the server processes. A common folk belief holds that this bill can be lowered by relocating work to the client, for example by tokenizing on the device and shipping token identifiers, or by prompting in a more information-dense language. We show that the relevant invariant rules these out: a consumer pays for the tokens the server processes, so moving computation to the client changes the bill only if it reduces billable tokens or calls at fixed task quality. Under that constraint the space of useful client-side interventions is small and well defined. We give a cost model for it, a taxonomy that separates the few legal moves from the many that are null or impossible, and we identify one intervention that is simultaneously lossless (no task-quality cost) and local-compute-free: aligning requests to the provider's own prompt cache. We present a greedy prefix-clustering scheduler that reorders and times a request stream to maximize provider-cache hits under a short time-to-live, and we characterize the regime in which it helps. In simulation under representative public cache parameters, the scheduler reduces billed cost by up to 60 percent on an agentic tool-use workload with no quality loss, dominating prompt compression and semantic caching on cost, local compute, and quality at the same time. We also show where it stops helping: when the request rate is so slow that even back-to-back same-prefix calls fall outside the cache window, and on human-paced chat where within-session gaps are not reorderable.
+Most applications consume large language models through black-box, per-token-billed APIs. The developer does not own the model weights, cannot change server kernels, and is billed for every token the server processes. A common folk belief holds that this bill can be lowered by relocating work to the client, for example by tokenizing on the device and shipping token identifiers, or by prompting in a more information-dense language. We show that the relevant invariant rules these out: a consumer pays for the tokens the server processes, so moving computation to the client changes the bill only if it reduces billable tokens or calls at fixed task quality. Under that constraint the space of useful client-side interventions is small and well defined. We give a cost model for it, a taxonomy that separates the few legal moves from the many that are null or impossible, and we identify one intervention that is simultaneously lossless (no task-quality cost) and local-compute-free: aligning requests to the provider's own prompt cache. We present a greedy prefix-clustering scheduler that reorders and times a request stream to maximize provider-cache hits under a short time-to-live, and we characterize the regime in which it helps. In simulation under representative public cache parameters, the scheduler reduces billed cost by 60 percent on a serially dispatched agentic tool-use workload with no quality loss, relative to arrival order with caching on, and by 52 percent relative to not caching at all. It is cheaper than prompt compression and semantic caching when those run without provider caching. We also show where it stops helping: when independent runs can be dispatched in parallel, when the request rate is so slow that even back-to-back same-prefix calls fall outside the cache window, and on human-paced chat where within-session gaps are not reorderable.
 
 ## 1. Introduction
 
@@ -88,19 +88,19 @@ We deliberately use the simplest scheduler that captures the effect. `greedy_sch
 3. Otherwise, prefer a request whose prefix matches the one just served, to begin a warm streak.
 4. Otherwise, take the earliest arrival.
 
-The contribution is the claim that this trivial policy captures most of the available benefit, not that it is optimal. The schedule it returns is a permutation of the input requests: no request is dropped or altered, which is what makes the intervention lossless by construction.
+The policy is not optimal in general. On random seven-request instances where every request is already queued, it matched the brute-force optimum in every case that had savings to find (348 of 348). With arrivals spread over 600 seconds it recovered 43 percent of the available savings on average (420 cases), and in 10 of 600 instances it cost more than arrival order, because staying on the warm prefix let another one expire. The schedule it returns is a permutation of the input requests: no request is dropped or altered, which is what makes the intervention lossless by construction.
 
 ## 5. Implementation
 
-The artifact (`ccrp`, roughly 350 lines of Python plus tests) is tokenizer-agnostic: it works in token counts, so the simulator and scheduler need no live model. Modules: `cost_model` and `cache_sim` (the pricing and cache model), `canonicalize` and `clustering` (key derivation and grouping), `simulate` (pricing a fixed order) and `scheduler` (the greedy planner), `pipeline` (the end-to-end canonicalize, cluster, schedule, price chain), `workloads`, `baselines`, `eval`, `metrics`, and `figures`. A separate `characterize` module recovers cache parameters from real provider telemetry, with the provider SDKs imported only behind a main guard so the core has no network dependency. The suite has 34 tests.
+The artifact (`ccrp`, roughly 350 lines of Python plus tests) is tokenizer-agnostic: it works in token counts, so the simulator and scheduler need no live model. Modules: `cost_model` and `cache_sim` (the pricing and cache model), `canonicalize` and `clustering` (key derivation and grouping), `simulate` (pricing a fixed order) and `scheduler` (the greedy planner), `pipeline` (the end-to-end canonicalize, cluster, schedule, price chain), `workloads`, `baselines`, `eval`, `metrics`, and `figures`. A separate `characterize` module recovers cache parameters from real provider telemetry, with the provider SDKs imported only behind a main guard so the core has no network dependency. The suite has 41 tests.
 
 ## 6. Evaluation
 
 ### 6.1 Methodology
 
-We use a hybrid method. The cache parameters (time-to-live, minimum cacheable prefix length, read discount, write multiplier) are recovered for real providers from the usage telemetry that each response reports, using small probe sequences. The scheduler is then evaluated against a calibrated simulator, which lets us sweep many orderings and operating points without a large API bill. The results below use representative public parameters in the style of current providers (time-to-live 300 seconds, minimum prefix 1024 tokens, read at 0.1x, write at 1.25x, input at 3.0 and output at 15.0 dollars per million tokens). Absolute dollar amounts scale with workload size and are illustrative; the reductions are the result.
+We use a hybrid method. The cache parameters (time-to-live, minimum cacheable prefix length, read discount, write multiplier) are recovered for real providers from the usage telemetry that each response reports, using small probe sequences. The scheduler is then evaluated against a calibrated simulator, which lets us sweep many orderings and operating points without a large API bill. The results below use representative public parameters in the style of current providers (time-to-live 300 seconds, minimum prefix 1024 tokens, read at 0.1x, write at 1.25x, input at 3.0 and output at 15.0 dollars per million tokens). Dispatch is serial: one request is in flight at a time. The slack budget is effectively unlimited unless stated. The workload seed only jitters arrivals by under a second and does not affect the agentic results. Absolute dollar amounts scale with workload size and are illustrative; the reductions are the result.
 
-Two workloads, chosen for prefix structure: agentic tool-use (a large shared system prompt and tool schemas reused across every step of every run) as the primary, and multi-turn chat (a shared, growing per-session prefix under user think-time) as the secondary.
+Two workloads, chosen for prefix structure: agentic tool-use (a large system prompt and tool schemas reused across every step of one run, with a different prefix for each run) as the primary, and multi-turn chat (a shared, growing per-session prefix under user think-time) as the secondary.
 
 ### 6.2 Agentic tool-use: a clean regime
 
@@ -108,14 +108,28 @@ We sweep the per-step service time, which stands in for how long each model call
 
 | service time (s) | naive ($) | shaped ($) | reduction |
 |------------------|-----------|------------|-----------|
-| 10 | 82.20 | 82.20 | 0% |
-| 40 | 82.20 | 82.20 | 0% |
-| 75 | 206.40 | 82.20 | 60.2% |
-| 100 | 206.40 | 82.20 | 60.2% |
-| 150 | 206.40 | 82.20 | 60.2% |
-| 300 | 206.40 | 206.40 | 0% |
+| 10 | 0.0822 | 0.0822 | 0% |
+| 40 | 0.0822 | 0.0822 | 0% |
+| 75 | 0.2064 | 0.0822 | 60.2% |
+| 100 | 0.2064 | 0.0822 | 60.2% |
+| 150 | 0.2064 | 0.0822 | 60.2% |
+| 300 | 0.2064 | 0.2064 | 0% |
 
 The structure is the finding. Below a threshold (here 75 seconds, the point at which the interleaved gap of four service times reaches the 300 second time-to-live) the naive order already keeps every prefix warm, so shaping has nothing to add. Above that threshold, the naive order re-writes each run's prefix on every step while the shaped order keeps it warm, for a 60 percent billed-cost reduction at zero quality cost. Above a second threshold (300 seconds, where even adjacent same-prefix calls fall outside the window) the cache is useless at any ordering and shaping again does nothing. Shaping is valuable precisely in the band where the request rate is fast enough for grouped reuse to land inside the cache window but the interleaved order does not.
+
+The size of the reduction depends on the baseline. At a service time of 100 seconds:
+
+| compared with | server ($) | saving from shaping |
+|---------------|-----------|---------------------|
+| naive order, one request at a time, cache on | 0.2064 | 60.2% |
+| naive order, one request at a time, cache off | 0.1704 | 51.8% |
+| naive order, 1-hour TTL written at 2x | 0.1092 | 24.7% |
+| four runs in parallel, no scheduler | 0.0822 | 0% |
+| shaping plus 40% compression (lossy) | 0.0570 | negative: 31% cheaper than shaping alone |
+
+The naive order pays the 1.25x write premium on every step and never reads, so it costs more than leaving the cache off. A one-hour cache lifetime at a 2x write price, which Anthropic offers [7], recovers much of the saving with no reordering. If the four runs can be dispatched in parallel, each run's steps are one service time apart, every prefix stays warm, and the cost equals the shaped cost with no scheduler. The result therefore applies to clients that must serialize, for example under a strict concurrency limit. If all runs share one prefix, the naive order is already warm in this band and shaping saves nothing.
+
+Reordering also costs latency. At 100 seconds per step, the reduction is 0 percent with a 60 second slack budget, 15.0 percent with 300 seconds, 45.1 percent with 600 seconds, 55.2 percent with 900 seconds, and 60.2 percent from 1,200 seconds.
 
 ### 6.3 Multi-turn chat: a harder case
 
@@ -123,13 +137,13 @@ For chat we sweep user think-time between turns, with six interleaved sessions.
 
 | think-time (s) | naive ($) | shaped ($) | reduction |
 |----------------|-----------|------------|-----------|
-| 10 | 156.15 | 156.15 | 0% |
-| 60 | 156.15 | 156.15 | 0% |
-| 120 | 156.15 | 156.15 | 0% |
-| 300 | 321.75 | 240.33 | 25.3% |
-| 600 | 321.75 | 321.75 | 0% |
+| 10 | 0.15615 | 0.15615 | 0% |
+| 60 | 0.15615 | 0.15615 | 0% |
+| 120 | 0.15615 | 0.15615 | 0% |
+| 300 | 0.32175 | 0.24033 | 25.3% |
+| 600 | 0.32175 | 0.32175 | 0% |
 
-Chat is less favorable, and honestly so. While think-time stays within the cache window, the naive order already holds the cache. Once think-time exceeds the window, shaping can recover only the cross-session cache pressure, not the within-session gaps: the scheduler cannot make a user reply faster, so a single session's consecutive turns remain separated by the think-time no matter how requests are ordered. The 25 percent recovery at the 300 second point, and the absence of any recovery at 600 seconds, reflect this limit. Shaping helps machine-paced, reorderable workloads more than human-paced ones. (The chat numbers also use a v1 approximation in which a session's growing prefix is treated as one refreshing key; we note this as a limitation.)
+Chat is less favorable, and honestly so. While think-time stays within the cache window, the naive order already holds the cache. The 25 percent recovery at 300 seconds is a boundary effect: 300 seconds is exactly the time-to-live, and small shifts in dispatch time decide whether a turn lands just inside it. A finer sweep gives 0 percent at 299 seconds, 25.3 at 300, 21.2 at 302, 8.6 at 306, and 0 from 308 seconds on. Shaping should be read as having no practical effect on this chat workload, because the scheduler cannot make a user reply faster. Shaping helps machine-paced, reorderable workloads more than human-paced ones. (The chat numbers also use a v1 approximation in which a session's growing prefix is treated as one refreshing key; we note this as a limitation.)
 
 ### 6.4 The comparison plane
 
@@ -137,14 +151,14 @@ At the agentic operating point (service time 100 seconds) we place shaping besid
 
 | method | server ($) | local ($) | quality |
 |--------|-----------|-----------|---------|
-| cache_shaping | 82.20 | 0.000 | 0.00 |
-| compression | 109.92 | 0.160 | 0.15 |
-| semantic_cache | 117.15 | 0.032 | 0.10 |
-| naive | 206.40 | 0.000 | 0.00 |
+| cache_shaping | 0.0822 | 0.000 | 0.00 |
+| compression | 0.10992 | 0.160 | 0.15 |
+| semantic_cache | 0.11715 | 0.032 | 0.10 |
+| naive | 0.2064 | 0.000 | 0.00 |
 
-In this regime shaping Pareto-dominates: it has the lowest server cost and the only intervention with zero local compute and zero quality cost. Compression and semantic caching both beat the naive order, but each pays a quality and a local-compute price and still costs more than shaping. This is the thesis made concrete: where the cacheable prefix fraction is high, the lossless and free intervention is also the cheapest, and the lossy ones are a fallback for the regimes where shaping cannot help. Figure 1 plots these points.
+Among these four rows shaping has the lowest server cost and is the only intervention with zero local compute and zero quality cost. Two caveats apply. First, both baselines are priced with provider caching off. Compression composes with shaping: the same 40 percent compression under the shaped order costs 0.0570 dollars, below shaping alone, so shaping is the cheapest lossless option here and not the cheapest option overall. Second, the local-compute prices (0.01 and 0.002 dollars per request), the 30 percent semantic hit rate, and the quality costs are assumptions, not measurements. At those prices compression costs 0.2699 dollars in total, more than the naive order. Figure 1 plots these points.
 
-![Figure 1: The comparison plane at the agentic operating point. Cache shaping sits at the lowest server cost with zero local compute (smallest marker) and zero quality cost, dominating prompt compression and semantic caching.](pareto_plane.png)
+![Figure 1: The comparison plane at the agentic operating point. Cache shaping sits at the lowest server cost with zero local compute (smallest marker) and zero quality cost, below prompt compression and semantic caching priced without provider caching.](pareto_plane.png)
 
 ## 7. Related Work
 
@@ -152,11 +166,11 @@ FrugalGPT [1] reduces cost for API consumers by cascading from cheap to expensiv
 
 ## 8. Limitations
 
-The provider cache is opaque and may change between characterization and deployment; we report the characterization method and date so results are reproducible against telemetry rather than against undocumented internals. Our evaluation is simulation under representative parameters, not an end-to-end live-API study; the artifact supports the live characterization that would calibrate it. The chat model uses a v1 approximation of growing prefixes. The scheduler is greedy, not optimal, by design. We evaluate a single tenant and do not model provider-side cache capacity eviction, only time-to-live.
+The provider cache is opaque and may change between characterization and deployment; we report the characterization method and date so results are reproducible against telemetry rather than against undocumented internals. Our evaluation is simulation under representative parameters, not an end-to-end live-API study; the artifact supports the live characterization that would calibrate it. The chat model uses a v1 approximation of growing prefixes. The scheduler is greedy, not optimal, by design, and can lose to arrival order when arrivals are staggered. Whitespace normalization makes cache keys stable, but it changes the prompt if the normalized text is what gets sent, and predicts hits that will not happen if it is not. We evaluate a single tenant and do not model provider-side cache capacity eviction, only time-to-live.
 
 ## 9. Conclusion
 
-For a consumer of a black-box, per-token LLM API, the bill is set by tokens the server processes, and the only honest way to lower it is to send fewer billable tokens or calls at fixed quality. Within that constraint, aligning requests to the provider's prompt cache is the rare intervention that costs nothing and loses nothing, and a trivial greedy scheduler captures most of its benefit in the regime where it applies. We have framed that regime, built the planner, and shown both where it wins and where the consumer must fall back to lossy compression or caching. The framing and the artifact are meant to be reused: the cost model and the taxonomy outlive any single provider's pricing, and the characterization harness adapts as those prices move.
+For a consumer of a black-box, per-token LLM API, the bill is set by tokens the server processes, and the only honest way to lower it is to send fewer billable tokens or calls at fixed quality. Within that constraint, aligning requests to the provider's prompt cache is the rare intervention that costs nothing and loses nothing, and a simple greedy scheduler captures that benefit when requests are queued behind a serial client. We have framed that regime, built the planner, and shown both where it wins and where the consumer must fall back to lossy compression or caching. The framing and the artifact are meant to be reused: the cost model and the taxonomy outlive any single provider's pricing, and the characterization harness adapts as those prices move.
 
 ## References
 
